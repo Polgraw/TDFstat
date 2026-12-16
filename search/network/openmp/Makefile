@@ -88,8 +88,13 @@ uninstall: clean
 
 #----------------------------------------------
 
-sigen: sigen.c auxi.c settings.c
-	$(CC) -o $@ $^ -Wl,-Bdynamic -lc -lrt -lm -lgsl -lgslcblas
+# Standalone tool: reads a search .ini file ([search], [injections] and [sigen] sections)
+# and writes injection files for read_injection(); fpo() and get_fdot_range() are
+# taken from common.c, so the band and spindown range are the same as in the search.
+SIGEN_SRC = sigen.c auxi.c common.c
+
+sigen: $(SIGEN_SRC) struct.h auxi.h common.h Makefile
+	$(CC) $(VLG_CFLAGS) -o $@ $(SIGEN_SRC) $(VLG_LIBS)
 
 #----------------------------------------------
 

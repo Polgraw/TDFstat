@@ -102,30 +102,18 @@ int main (int argc, char* argv[])
     for(i=0; i<sett.nifo; i++)
         rogcvir(&ifo[i]);
 
-     // WIP INJ
-     //
-     // here we have opts.use_amp, opts.inj_mode, opts.inj_file, opts.inj_dict
-     // 1. read the whole injection file or dictionary into a string
-     // 2. determine the number of injections, ninj and allocate array inj
-     int ninj = 1;
-     inj = malloc(ninj * sizeof(Injection_params));
-     // 3. extract the injection parameters from the string and store them in array inj,
-     // 4. -if opts.inj_mode is "single", then loop over the array (inject and run search)
-     //    - if opts.inj_mode is "multi", then inject all signals and run search
-     //    * in both cases pass the whole array inj and current injection index to search,
-     //      for inj_mode=multi pass 0 - there will be only one dataset
-     //
-     //
-     // inject signals from file
-     if(strlen(opts.addsig)) {
-         read_signal_file(&sgnl_params, &opts);
-         add_signal(&sett, &opts, &aux_arr, &sgnl_params);
-     }
+    // Read injection file/dict to add injections (if multi mode)
+    int ninj = 0;
+    if (opts.inj_mode) {
+        ninj = read_injection(&opts, &inj);
+        if (!strcmp(opts.inj_mode, "multi"))
+            add_injection(&sett, &opts, &aux_arr, inj, ninj, inj_idx);
+    }
+    // gcenter = injection: grid centered at the injection (only with inj_mode = serial, checked in read_ini_file)
+    int gc_inj = strcmp(opts.gtype, "allsky") != 0 && opts.gcenter && !strcmp(opts.gcenter, "injection");
 
-     // WIP INJ
-     // pass inj and inj_idx, if gcenter=inj then substiture current injection possition (issue an error if inj_mode=multi)
-     // establish search range (s_range)
-     set_search_range(&sett, &opts, &s_range);
+     // establish search range (s_range); gcenter = injection: centered at the first injection
+     set_search_range(&sett, &opts, &s_range, gc_inj ? &inj[0] : NULL);
 
      // FFT plans
      FFTW_plans fftw_plans;
@@ -136,10 +124,29 @@ int main (int argc, char* argv[])
      int Fnum=0;	// candidate signal number
      read_checkpoints(&opts, &s_range, &Fnum);
 
-     // WIP INJ
-     // inj_idx=0 for testing
-     // main search job
-     search(&sett, &opts, &s_range, &fftw_plans, &fftw_arr, &aux_arr, &Fnum, inj, ninj, inj_idx);
+    // main search job
+    if (opts.inj_mode && !strcmp(opts.inj_mode, "serial")) {
+        for (inj_idx=0; inj_idx<ninj; inj_idx++) {
+            // gcenter = injection: grid centered at the current injection, search from its start
+            if (gc_inj && inj_idx > 0) {
+                set_search_range(&sett, &opts, &s_range, &inj[inj_idx]);
+                // WIP: small steps to bypass read_checkpoints for injections
+                s_range.pst = s_range.pmr[0];
+                s_range.mst = s_range.mr[0];
+                s_range.nst = s_range.nr[0];
+                s_range.sst = s_range.spndr[0];
+            }
+            // add injections (if serial mode)
+            add_injection(&sett, &opts, &aux_arr, inj, ninj, inj_idx);
+            search(&sett, &opts, &s_range, &fftw_plans, &fftw_arr, &aux_arr, &Fnum, inj, ninj, inj_idx);
+            // separator in the logs between injections
+            printf("\n==================== injection %d of %d (id %d) done ====================\n\n",
+                   inj_idx + 1, ninj, inj[inj_idx].id);
+        }
+    } else {
+        // no injections or multi mode (just one search)
+        search(&sett, &opts, &s_range, &fftw_plans, &fftw_arr, &aux_arr, &Fnum, inj, ninj, inj_idx);
+    }
 
      // Cleanup & memory free
      cleanup(&sett, &opts, &s_range, &fftw_plans, &fftw_arr, &aux_arr);

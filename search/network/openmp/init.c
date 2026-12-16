@@ -14,6 +14,7 @@
 #include <gsl/gsl_math.h>
 #include <gsl/gsl_eigen.h>
 #include <time.h>
+#include <float.h>
 
 #include "common.h"
 #include "auxi.h"
@@ -118,20 +119,26 @@ void read_ini_file( Search_settings *sett,
     opts->inj_mode = iniparser_getstring(ini, "injections:inj_mode", NULL);
     opts->inj_file = iniparser_getstring(ini, "injections:inj_file", NULL);
     opts->inj_dict = iniparser_getstring(ini, "injections:inj_dict", NULL);
+    // empty values (key = ) are NULL, like missing keys
+    if (opts->inj_mode && !opts->inj_mode[0]) opts->inj_mode = NULL;
+    if (opts->inj_file && !opts->inj_file[0]) opts->inj_file = NULL;
+    if (opts->inj_dict && !opts->inj_dict[0]) opts->inj_dict = NULL;
 
-    // WIP INJ
-    // validate injection options
-    // we assume that inj_dict is just 1 line string with single injection exactly like a line in inj_file
-    if (opts->inj_mode && strlen(opts->inj_mode) > 0) {
-        if (strcmp(opts->inj_mode, "single") != 0 && strcmp(opts->inj_mode, "multi") != 0) {
-            printf("[ERROR] invalid inj_mode: %s. Must be 'single' or 'multi'.\n", opts->inj_mode);
+    // injection options
+    if (opts->inj_mode) {
+        if (strcmp(opts->inj_mode, "serial") != 0 && strcmp(opts->inj_mode, "multi") != 0) {
+            printf("[ERROR] invalid inj_mode: %s. Must be 'serial' or 'multi'.\n", opts->inj_mode);
+            exit(EXIT_FAILURE);
+        }
+        if (!opts->inj_file && !opts->inj_dict) {
+            printf("[ERROR] inj_mode = %s needs inj_file or inj_dict\n", opts->inj_mode);
             exit(EXIT_FAILURE);
         }
         if (opts->inj_file && opts->inj_dict) {
             printf("[ERROR] inj_file and inj_dict cannot be used together. Please specify only one.\n");
             exit(EXIT_FAILURE);
         }
-        if ((opts->inj_file && strlen(opts->inj_file) > 0)) {
+        if (opts->inj_file) {
             // check if the file exists
             FILE *file = fopen(opts->inj_file, "r");
             if (file) {
@@ -141,6 +148,14 @@ void read_ini_file( Search_settings *sett,
                 exit(EXIT_FAILURE);
             }
         }
+    }
+
+    // gcenter = injection (not for allsky, which ignores gcenter): a grid center for every injection,
+    // so only with inj_mode = serial
+    if (strcmp(opts->gtype, "allsky") != 0 && opts->gcenter && strcmp(opts->gcenter, "injection") == 0 &&
+        !(opts->inj_mode && strcmp(opts->inj_mode, "serial") == 0)) {
+        printf("[ERROR] gcenter = injection needs inj_mode = serial\n");
+        exit(EXIT_FAILURE);
     }
 
     // various checks
@@ -325,415 +340,469 @@ void init_arrays( Search_settings *sett,
 } // end of init arrays
 
 
+/* Allocates and reads the injection file or string in INI file to
+ * be later used for add_injection function. Blank lines and lines
+ * starting with '#' are ignored and returns the number of injections.
+ * Format: id t_ref amp f fdot ra dec iota psi phase
+ * WIP - When we use TOML format for INI files, we need to adjust this
+ * for the TOML table format.
+ */
 
-/* Read signal parameters from a file */
-
-void read_signal_file( Signal_params *sgnl_params,
-                       Command_line_opts *opts)
+int read_injection( Command_line_opts *opts,
+                    Injection_params **inj)
 {
-     FILE *data;
-     char amporsnr[4];
+    FILE *data = NULL;
+    char line[MAXLINE];
+    char c;
+    int ninj = 0;
+    Injection_params ip;
 
-     if ((data=fopen (opts->addsig, "r")) != NULL) {
-         // Fscanning for the GW amplitude h0 or signal-to-noise,
-         // the grid size and the reference frame
-         // (for which the signal freq. is not spun-down/up)
+    *inj = NULL;
 
-         do {
-             fscanf (data, "%s", amporsnr);
-         } while ( strcmp(amporsnr, "amp")!=0 && strcmp(amporsnr, "snr")!=0 );
+    // open both sources as a FILE*
+    if (opts->inj_file)
+        data = fopen(opts->inj_file, "r");
+    else if (opts->inj_dict)
+        // WIP: When TOML INI parser comes live, we have to change fmemopen with
+        // something that fills Injection_params from TOML table.
+        data = fmemopen((void *)opts->inj_dict, strlen(opts->inj_dict), "r");
 
-         strcpy(sgnl_params->amporsnr, amporsnr);
-         if(!strcmp(amporsnr, "amp")) {
-             fscanf (data, "%le %d %le %le %le %le %le %le %le",
-                                  &sgnl_params->h0, &sgnl_params->reffr,
-                                  &sgnl_params->freq, &sgnl_params->fdot, &sgnl_params->ra, &sgnl_params->dec,
-                                  &sgnl_params->iota, &sgnl_params->psi, &sgnl_params->phase);
+    while (data && fgets(line, sizeof(line), data)) {
+        // skip blank lines and comments: first non-whitespace char missing or '#'
+        if (sscanf(line, " %c", &c) != 1 || c == '#') continue;
 
-             printf("add_signal(): GW amplitude h0 is %le\n   The reference band of the signal is %d\n"
-                    "   The signal is injected at the following parameters:\n"
-                    "   Frequency [Hz]         : %le\n"
-                    "   Spin-down [Hz/s]       : %le\n"
-                    "   Right ascension [rad]  : %le\n"
-                    "   Declination [rad]      : %le\n"
-                    "   Inclination [rad]      : %le\n"
-                    "   Polarization [rad]     : %le\n"
-                    "   Phase [rad]            : %le\n",
-                    sgnl_params->h0, sgnl_params->reffr, sgnl_params->freq, sgnl_params->fdot, sgnl_params->ra, sgnl_params->dec,
-                    sgnl_params->iota, sgnl_params->psi, sgnl_params->phase);
-         } else if (!strcmp(amporsnr, "snr")) {
-             fscanf (data, "%le %d %le %le %le %le %le %le %le",
-                                  &sgnl_params->snr, &sgnl_params->reffr,
-                                  &sgnl_params->freq, &sgnl_params->fdot, &sgnl_params->ra, &sgnl_params->dec,
-                                  &sgnl_params->iota, &sgnl_params->psi, &sgnl_params->phase);
+        if (sscanf(line, "%d %lf %lf %lf %lf %lf %lf %lf %lf %lf",
+                &ip.id, &ip.t_ref, &ip.amp, &ip.f, &ip.fdot,
+                &ip.ra, &ip.dec, &ip.iota, &ip.psi, &ip.phase) != 10) {
+            printf("[ERROR] read_injection(): malformed injection line:\n   '%s'\n", line);
+            exit(EXIT_FAILURE);
+        }
+        *inj = realloc(*inj, (ninj + 1) * sizeof(Injection_params));
+        (*inj)[ninj++] = ip;
+    }
+    if (data) fclose(data);
 
-             printf("add_signal(): GW (network) signal-to-noise ratio is %le\n   The reference band of the signal is %d\n"
-                    "   The signal is injected at the following parameters:\n"
-                    "   Frequency [Hz]         : %le\n"
-                    "   Spin-down [Hz/s]       : %le\n"
-                    "   Right ascension [rad]  : %le\n"
-                    "   Declination [rad]      : %le\n"
-                    "   Inclination [rad]      : %le\n"
-                    "   Polarization [rad]     : %le\n"
-                    "   Phase [rad]            : %le\n",
-                    sgnl_params->snr, sgnl_params->reffr, sgnl_params->freq, sgnl_params->fdot, sgnl_params->ra, sgnl_params->dec,
-                    sgnl_params->iota, sgnl_params->psi, sgnl_params->phase);
-         } else {
-             printf("Invalid format in signal file. First column of signals should start with 'amp' or 'snr'.\n");
-             exit(0);
-         }
-         fclose (data);
+    if (ninj == 0) {
+        printf("[ERROR] read_injection(): inj_mode is set but no injections were found in inj_file or inj_dict.\n"
+               "        Set inj_mode empty to run without injections.\n");
+        exit(EXIT_FAILURE);
+    }
 
-     } else {
-         perror (opts->addsig);
-     }
-} // end of read_signal_file
+    printf("read_injection(): %d injection(s) read\n", ninj);
+    for (int i = 0; i < ninj; i++)
+        printf("   id=%d t_ref=%f %s=%le f=%le fdot=%le ra=%le dec=%le iota=%le psi=%le phase=%le\n",
+            (*inj)[i].id, (*inj)[i].t_ref, opts->use_amp ? "amp" : "snr", (*inj)[i].amp, (*inj)[i].f, (*inj)[i].fdot,
+            (*inj)[i].ra, (*inj)[i].dec, (*inj)[i].iota, (*inj)[i].psi, (*inj)[i].phase);
+
+    return ninj;
+} // end of read_injection
 
 
+/* Generates the injection and adds them to the xDat array in the
+ * detector structures. If the injection mode is "multi", it adds
+ * all the injections to the xDat array. If it's "serial" mode, it
+ * adds one by one based on the index idx from the main.c loop.
+ */
 
-/* Add signal to data */
-
-void add_signal( Search_settings *sett,
-                 Command_line_opts *opts,
-                 Aux_arrays *aux_arr,
-                 Signal_params *sgnl_params)
+void add_injection( Search_settings *sett,
+                    Command_line_opts *opts,
+                    Aux_arrays *aux_arr,
+                    Injection_params *inj,
+                    int ninj,
+                    int inj_idx)
 {
+    int i, j, n, k, nadd = 0;
+    double sum, h0, delta;
+    double sinalpha, cosalpha, sindelta, cosdelta, phaseadd, shiftadd;
+    double phi, psi, cosi, cosip, amplit[4];
+    double nSource[3], freqo[2];
 
-     int i, j, n, gsize, reffr;
-     double sum = 0., cof, d1;
-     double sigma_noise = 1.0;
-     double be[2];
-     double sinalpha, cosalpha, sindelta, cosdelta, phaseadd, shiftadd;
-     double phi, psi, cosi, cosip, iota, amplit[4];
-     double nSource[3], freqo[2];
+    // Storing the original noise data
+    // Allocated only when injection mode is "serial"
+    static float *xDat_orig[MAX_DETECTORS];
 
-     char amporsnr[4];
+    if (!strcmp(opts->inj_mode, "serial")) {
+        for (n=0; n<sett->nifo; n++) {
+            if (!xDat_orig[n]) {
+                // first call: store the original data
+                xDat_orig[n] = (float *)malloc(sett->N*sizeof(float));
+                memcpy(xDat_orig[n], ifo[n].sig.xDat, sett->N*sizeof(float));
+            } else {
+                // next calls: start again from the original data
+                memcpy(ifo[n].sig.xDat, xDat_orig[n], sett->N*sizeof(float));
+            }
+        }
+    }
 
-     // Setting the reference frame
-     reffr = sgnl_params->reffr;
+    // Allocate arrays for added injection, for each detector
+    double **injadd = malloc((sett->nifo)*sizeof(double *));
+    for (n=0; n<sett->nifo; n++)
+        injadd[n] = malloc((sett->N)*sizeof(double));
 
-     // Converting the frequency into dimensionless units
-     freqo[0] = 2 * M_PI * sgnl_params->freq * sett->dt;
-     freqo[1] = M_PI * sgnl_params->fdot * sett->dt * sett->dt;
+    // Allocation for saving the injected signal if opts->mods has "save_inj"
+    int save_inj = (opts->mods && strstr(opts->mods, "save_inj") != NULL);
+    double **injtot = NULL;
+    if (save_inj && !strcmp(opts->inj_mode, "multi")) {
+        injtot = malloc((sett->nifo)*sizeof(double *));
+        for (n=0; n<sett->nifo; n++)
+            injtot[n] = calloc(sett->N, sizeof(double));
+    }
 
-     // Shift the frequency to the current segment based on spindown from the reference segment
-     freqo[0] += 2.*freqo[1]*(sett->N)*(opts->seg - reffr);
+    // Add all injections and skip if the injection mode is "serial"
+    for (k=0; k<ninj; k++) {
 
-     // Check if the signal is in band
-     if( freqo[0]/(2*M_PI*sett->dt) < sett->fpo || freqo[0]/(2*M_PI*sett->dt) > sett->fpo + sett->B ) {
-          printf("add_signal(): signal out of band f=%le s=%le\n", freqo[0]/(2*M_PI*sett->dt), sgnl_params->fdot);
-          return;
-     }
+        if (!strcmp(opts->inj_mode, "serial") && k != inj_idx) continue;
 
-     // Calculation of sin alpha, cos alpha, sin delta, cos delta of the signal.
-     // Check Eq. 18 of Phys. Rev. D 58, 063001 1998
-     sinalpha = sin(sgnl_params->ra);
-     cosalpha = cos(sgnl_params->ra);
-     sindelta = sin(sgnl_params->dec);
-     cosdelta = cos(sgnl_params->dec);
+        Injection_params *ip = &inj[k];
+        sum = 0.;
 
-     // Calculation of four amplitudes from polarization, phase and inclination
-     // Check Eq. 32 - 35 of Phys. Rev. D 58, 063001 1998
-     cosi = cos(sgnl_params->iota);
-     psi = sgnl_params->psi;
-     phi = sgnl_params->phase;
-     cosip = (1. + cosi*cosi)/2.;
+        // Offset (in samples) between the reference time and the start of the current segment
+        delta = (ifo[0].start_time - ip->t_ref)/sett->dt;
 
-     amplit[0] = cos(2.*psi)*cosip*cos(phi) - sin(2.*psi)*cosi*sin(phi);
-     amplit[1] = sin(2.*psi)*cosip*cos(phi) + cos(2.*psi)*cosi*sin(phi);
-     amplit[2] = -cos(2.*psi)*cosip*sin(phi) - sin(2.*psi)*cosi*cos(phi);
-     amplit[3] = -sin(2.*psi)*cosip*sin(phi) + cos(2.*psi)*cosi*cos(phi);
+        // Converting the frequency into dimensionless units
+        freqo[0] = 2 * M_PI * ip->f * sett->dt;
+        freqo[1] = M_PI * ip->fdot * sett->dt * sett->dt;
 
-     // To keep coherent phase between time segments
-     double phaseshift = freqo[0]*sett->N*(opts->seg - reffr)
-                       - freqo[1]*pow(sett->N*(opts->seg - reffr), 2);
+        // Shift the frequency to the current segment based on spindown from the reference time
+        freqo[0] += 2.*freqo[1]*delta;
 
-     // Allocate arrays for added signal, for each detector
-     double **signadd = malloc((sett->nifo)*sizeof(double *));
-     for (n=0; n<sett->nifo; n++)
-          signadd[n] = malloc((sett->N)*sizeof(double));
+        // Check if the signal is in band
+        if( freqo[0]/(2*M_PI*sett->dt) < sett->fpo || freqo[0]/(2*M_PI*sett->dt) > sett->fpo + sett->B ) {
+            printf("[WARNING] injection id=%d out of band f=%le s=%le\n",
+                   ip->id, freqo[0]/(2*M_PI*sett->dt), ip->fdot);
+            continue;
+        }
 
-     // Loop for each detector - sum calculations
-     for (n=0; n<sett->nifo; n++) {
+        // Calculation of sin alpha, cos alpha, sin delta, cos delta of the signal.
+        // Check Eq. 18 of Phys. Rev. D 58, 063001 1998
+        sinalpha = sin(ip->ra);
+        cosalpha = cos(ip->ra);
+        sindelta = sin(ip->dec);
+        cosdelta = cos(ip->dec);
 
-          modvir(sinalpha, cosalpha, sindelta, cosdelta, sett->N, &ifo[n], aux_arr);
+        // Calculation of four amplitudes from polarization, phase and inclination
+        // Check Eq. 32 - 35 of Phys. Rev. D 58, 063001 1998
+        cosi = cos(ip->iota);
+        psi = ip->psi;
+        phi = ip->phase;
+        cosip = (1. + cosi*cosi)/2.;
 
-          nSource[0] = cosalpha*cosdelta;
-          nSource[1] = sinalpha*cosdelta;
-          nSource[2] = sindelta;
+        amplit[0] = cos(2.*psi)*cosip*cos(phi) - sin(2.*psi)*cosi*sin(phi);
+        amplit[1] = sin(2.*psi)*cosip*cos(phi) + cos(2.*psi)*cosi*sin(phi);
+        amplit[2] = -cos(2.*psi)*cosip*sin(phi) - sin(2.*psi)*cosi*cos(phi);
+        amplit[3] = -sin(2.*psi)*cosip*sin(phi) + cos(2.*psi)*cosi*cos(phi);
 
-          for (i=0; i<sett->N; i++) {
+        // To keep coherent phase between time segments
+        double phaseshift = freqo[0]*delta - freqo[1]*pow(delta, 2);
 
-               // Calculation of n*r / c*delta_t vector
-               shiftadd = 0.;
-               for (j=0; j<3; j++)
-                   	shiftadd += nSource[j]*ifo[n].sig.DetSSB[i*3+j];
+        // Loop for each detector - sum calculations
+        for (n=0; n<sett->nifo; n++) {
 
-               // Phase (no-approximations)
-               // Matches with the solution in LAL Pulsar
-               // Refer Phys. Rev. D 59, 063003 1999
-               phaseadd = freqo[0]*(i + shiftadd) + freqo[1]*(2.*shiftadd*i + aux_arr->t2[i] + shiftadd*shiftadd) + phaseshift;
-               // We now dephase this to shift the signal within the bandwidth
-               phaseadd -= 2*M_PI*sett->dt*sett->fpo*i;
+            modvir(sinalpha, cosalpha, sindelta, cosdelta, sett->N, &ifo[n], aux_arr);
 
-               // The whole signal with 4 amplitudes and modulations
-               signadd[n][i] = amplit[0]*(ifo[n].sig.aa[i])*cos(phaseadd)
-                             + amplit[1]*(ifo[n].sig.bb[i])*cos(phaseadd)
-                             + amplit[2]*(ifo[n].sig.aa[i])*sin(phaseadd)
-                             + amplit[3]*(ifo[n].sig.bb[i])*sin(phaseadd);
+            nSource[0] = cosalpha*cosdelta;
+            nSource[1] = sinalpha*cosdelta;
+            nSource[2] = sindelta;
 
-               // Sum over signals
-               sum += pow(signadd[n][i], 2.);
+            for (i=0; i<sett->N; i++) {
 
-          } // data loop
-     } // detector loop
+                // Gaps in the data (xDat = 0): no signal, not counted in the SNR
+                if (fabs(ifo[n].sig.xDat[i]) <= FLT_MIN) {
+                    injadd[n][i] = 0.;
+                    continue;
+                }
 
-     // Signal amplitude h0 from the snr
-     // (currently only makes sense for Gaussian noise with fixed sigma and one detector, but can be generalized)
-     if (!strcmp(sgnl_params->amporsnr, "snr")) {
-         sgnl_params->h0 = (sgnl_params->snr * sqrt(ifo[n].sig.sig2)) / (sqrt(sum));
-     }
+                // Calculation of n*r / c*delta_t vector
+                shiftadd = 0.;
+                for (j=0; j<3; j++)
+                    shiftadd += nSource[j]*ifo[n].sig.DetSSB[i*3+j];
 
-     // Loop for each detector - adding signal to data (point by point)
-     for (n=0; n<sett->nifo; n++) {
-          for (i=0; i<sett->N; i++) {
-               // Adding the signal to the data vector
-               if (ifo[n].sig.xDat[i])
-                    ifo[n].sig.xDat[i] += sgnl_params->h0*signadd[n][i];
-          } // data loop
-     } // detector loop
+                // Phase (no-approximations)
+                // Matches with the solution in LAL Pulsar
+                // Refer Phys. Rev. D 59, 063003 1999
+                phaseadd = freqo[0]*(i + shiftadd) + freqo[1]*(2.*shiftadd*i + aux_arr->t2[i] + shiftadd*shiftadd) + phaseshift;
+                // We now dephase this to shift the signal within the bandwidth
+                phaseadd -= 2*M_PI*sett->dt*sett->fpo*i;
 
-     // Saving the data points if opts->mods has "write_signal"
-     int write_signal = (opts->mods && strstr(opts->mods, "write_signal") != NULL);
-     if (write_signal) {
-          for (n=0; n<sett->nifo; n++) {
-               char dirname[562];
-               char filename[1124];
-               sprintf(dirname, "%s/injections", opts->outdir);
-               mkdir(dirname, 0755);
-               sprintf(filename, "%s/signal_%03d_%04d_%s%s",
-                    dirname, opts->seg, opts->band, ifo[n].name, opts->label);
-               FILE *out = fopen(filename, "w");
-               if (out == NULL) {
-                    perror(filename);
-                    exit(EXIT_FAILURE);
-               }
+                // The whole signal with 4 amplitudes and modulations
+                injadd[n][i] = amplit[0]*(ifo[n].sig.aa[i])*cos(phaseadd)
+                    + amplit[1]*(ifo[n].sig.bb[i])*cos(phaseadd)
+                    + amplit[2]*(ifo[n].sig.aa[i])*sin(phaseadd)
+                    + amplit[3]*(ifo[n].sig.bb[i])*sin(phaseadd);
 
-               for (i=0; i<sett->N; i++) {
-                    fprintf(out, "%e\n", sgnl_params->h0*signadd[n][i]);
-               }
+                // Noise-weighted sum over signal (for the network SNR)
+                sum += pow(injadd[n][i], 2.)/ifo[n].sig.sig2;
 
-               fclose(out);
-          } // detector loop
-     } // writting signal
+            } // data loop
+        } // detector loop
 
-     // Free auxiliary 2d array
-     for (n=0; n<sett->nifo; n++)
-          free(signadd[n]);
-     free(signadd);
+        // Signal amplitude h0: 3rd column is amplitude (use_amp=1) or network SNR (use_amp=0)
+        // network SNR^2 = h0^2 * sum_n sum_i s_n[i]^2 / sig2_n  (Gaussian noise with fixed sigma per detector)
+        if (opts->use_amp) {
+            h0 = ip->amp;
+        } else {
+            h0 = ip->amp / sqrt(sum);
+        }
+        printf("add_injection(): injection id=%d h0=%le\n", ip->id, h0);
 
-} // add_signal()
+        // Loop for each detector - scaling by h0 and adding signal to data (point by point)
+        for (n=0; n<sett->nifo; n++) {
+            for (i=0; i<sett->N; i++) {
+                injadd[n][i] *= h0;
+                // Adding the signal to the data vector
+                ifo[n].sig.xDat[i] += injadd[n][i];
+                if (injtot)
+                    injtot[n][i] += injadd[n][i];
+            } // data loop
+        } // detector loop
+        nadd++;
+
+    } // injections loop
+
+    // Saving the injected signal, one file per detector (skipped if all injections were out of band)
+    // suffix as the output dataset name: inj_<id> (serial) or inj_0 (multi)
+    if (save_inj && nadd > 0) {
+        char filename[FNAME_LENGTH];
+        int inj_id = strcmp(opts->inj_mode, "serial") ? 0 : inj[inj_idx].id;
+
+        snprintf(filename, FNAME_LENGTH, "%s/injections", opts->outdir);
+        mkdir(filename, 0755);
+
+        for (n=0; n<sett->nifo; n++) {
+            snprintf(filename, FNAME_LENGTH, "%s/injections/signal_%03d_%04d_%s_inj_%d%s",
+                opts->outdir, opts->seg, opts->band, ifo[n].name, inj_id, opts->label);
+            FILE *out = fopen(filename, "w");
+            if (out == NULL) {
+                perror(filename);
+                exit(EXIT_FAILURE);
+            }
+
+            for (i=0; i<sett->N; i++) {
+                fprintf(out, "%e\n", injtot ? injtot[n][i] : injadd[n][i]);
+            }
+
+            fclose(out);
+        } // detector loop
+    } // writing signal
+
+    if (injtot) {
+        for (n=0; n<sett->nifo; n++)
+            free(injtot[n]);
+        free(injtot);
+    }
+
+    // Free auxiliary 2d array
+    for (n=0; n<sett->nifo; n++)
+        free(injadd[n]);
+    free(injadd);
+
+} // add_injection()
 
 
 
 /* Search range */
 
 void set_search_range( Search_settings *sett,
-		             Command_line_opts *opts,
-                       Search_range *s_range)
+		               Command_line_opts *opts,
+                       Search_range *s_range,
+                       Injection_params *inj)
 {
-     /*
-     Sets the grid range in code units.
-     Input: opts, sett
-     Output: s_range
+    /*
+    Sets the grid range in code units.
+    Input: opts, sett, inj (current injection for gcenter = injection, otherwise NULL)
+    Output: s_range
 
-     The grid is formed by points in 4D search parameters space:
-                 frequency, spindown, two sky positions (m, n) which map to (ra, dec).
-     The reference grid is standard, allsky, "integer" grid with integer node coordinates and spacing of 1.
-     For allsky_range and directed_range fractional grid points are allowed.
-     Grid range is specified by three 4D vectors:
+    The grid is formed by points in 4D search parameters space:
+            frequency, spindown, two sky positions (m, n) which map to (ra, dec).
+    The reference grid is standard, allsky, "integer" grid with integer node coordinates and spacing of 1.
+    For allsky_range and directed_range fractional grid points are allowed.
+    Grid range is specified by three 4D vectors:
         - gcenter: middle point of the grid in physical units (f [Hz], fdot [Hz/s], ra and dec [radians])
         - gsizes: grid range from gcenter, so the grid span is [gcenter-gsizes, gcenter+gsizes];
                   gsizes units = grid spacing of the reference, allsky grid (1)
         - gsteps: spacing of grid points in units of the reference grid spacing (1)
-     Example for 1D: gsize=2.5 and gstep=0.5 results in range [gcenter-5, gcenter+5] with spacing 0.5,
-                    which means 19 grid points with density twice the density of allsky grid.
+    Example for 1D: gsize=2.5 and gstep=0.5 results in range [gcenter-5, gcenter+5] with spacing 0.5,
+                which means 19 grid points with density twice the density of allsky grid.
 
-     There are 3 grid types (gtype):
-          * allsky: the whole sky is searched; coordinates of grid points are integer with spacing of 1;
-                    gcenter, gsizes, gsteps are ignored; gsteps=1.
-          * allsky_range: gcenter is shifted to the nearest integer grid point;
-                          fractional grid range is +/- gsizes from gcenter;
-                          fractional grid spacing is set to gsteps.
-          * directed_range: gcenter is exactly at the specified coordinates;
-                            gsizes and gsteps can be frectional like for allsky_range.
-     */
+    There are 3 grid types (gtype):
+        * allsky: the whole sky is searched; coordinates of grid points are integer with spacing of 1;
+                  gcenter, gsizes, gsteps are ignored; gsteps=1.
+        * allsky_range: gcenter is shifted to the nearest integer grid point;
+                        fractional grid range is +/- gsizes from gcenter;
+                        fractional grid spacing is set to gsteps.
+        * directed_range: gcenter is exactly at the specified coordinates;
+                          gsizes and gsteps can be frectional like for allsky_range.
+    */
 
-     float fr,
+    float fr,
           sr, sr_gsize, sr_step,
           alphar, deltar, nr_gsize, nr_step, mr_gsize, mr_step;
-     int fr_gsize, fr_step, fmid;
-     float smid, nmid, mmid;
-     double sgnlol[4];
+    int fr_gsize, fr_step, fmid;
+    float smid, nmid, mmid;
+    double sgnlol[4];
 
-     // Hemispheres (with respect to the ecliptic)
-     if(opts->hemi) {
-          s_range->pmr[0] = opts->hemi;
-          s_range->pmr[1] = opts->hemi;
-     } else {
-          s_range->pmr[0] = 1;
-          s_range->pmr[1] = 2;
-     }
-     // default grid steps
-     s_range->mstep = 1.;
-     s_range->nstep = 1.;
-     s_range->sstep = 1.;
+    // Hemispheres (with respect to the ecliptic)
+    if(opts->hemi) {
+        s_range->pmr[0] = opts->hemi;
+        s_range->pmr[1] = opts->hemi;
+    } else {
+        s_range->pmr[0] = 1;
+        s_range->pmr[1] = 2;
+    }
+    // default grid steps
+    s_range->mstep = 1.;
+    s_range->nstep = 1.;
+    s_range->sstep = 1.;
 
-     if ( strcmp(opts->gtype, "allsky")==0 ) {
-          // Maximum grid ranges given grid matrix M
-          gridr(sett->M, s_range->spndr, s_range->nr, s_range->mr, sett->oms, sett->Smax);
-          s_range->fr[0] = sett->nmin;
-          s_range->fr[1] = sett->nmax;
+    if ( strcmp(opts->gtype, "allsky")==0 ) {
+        // Maximum grid ranges given grid matrix M
+        gridr(sett->M, s_range->spndr, s_range->nr, s_range->mr, sett->oms, sett->Smax);
+        s_range->fr[0] = sett->nmin;
+        s_range->fr[1] = sett->nmax;
 
-          printf("[set_search_range] gtype = allsky\n");
-          printf("[set_search_range] Hemispheres = %d %d\n", s_range->pmr[0], s_range->pmr[1]);
-          printf("[set_search_range] Maximum grid ranges:\n");
-          printf("---------------------------------------\n");
-          printf("   |          min              max\n");
-          printf("---------------------------------------\n");
-          printf("mm | %12g     %12g\n", s_range->mr[0], s_range->mr[1]);
-          printf("nn | %12g     %12g\n", s_range->nr[0], s_range->nr[1]);
-          printf("s  | %12g     %12g\n", s_range->spndr[0], s_range->spndr[1]);
-          printf("f  | %12d     %12d\n", s_range->fr[0], s_range->fr[1]);
-          printf("---------------------------------------\n\n");
+        printf("[set_search_range] gtype = allsky\n");
+        printf("[set_search_range] Hemispheres = %d %d\n", s_range->pmr[0], s_range->pmr[1]);
+        printf("[set_search_range] Maximum grid ranges:\n");
+        printf("---------------------------------------\n");
+        printf("   |          min              max\n");
+        printf("---------------------------------------\n");
+        printf("mm | %12g     %12g\n", s_range->mr[0], s_range->mr[1]);
+        printf("nn | %12g     %12g\n", s_range->nr[0], s_range->nr[1]);
+        printf("s  | %12g     %12g\n", s_range->spndr[0], s_range->spndr[1]);
+        printf("f  | %12d     %12d\n", s_range->fr[0], s_range->fr[1]);
+        printf("---------------------------------------\n\n");
 
-     } else {
-          // setup grid center
-          if (strcmp(opts->gcenter, "injection")==0) {
-               printf("Setting grid center at the current injection point.\n");
-               // get fr, sr, alphar, deltar from from aux->injection
-               printf("This option is not implemented.\n");
-               // WIP INJ
-               exit(EXIT_FAILURE);
-          } else if (strncmp(opts->gcenter, "pulsar", 6) == 0) {
-               printf("Setting grid center at pulsar %s\n", opts->gcenter);
-               // set fr, sr, alphar, deltar from ???define/hash table???
-               printf("This option is not implemented.\n");
-               exit(EXIT_FAILURE);
-          } else {
-               printf("Reading grid center\n");
-               sscanf(opts->gcenter, "%f %f %f %f", &fr, &sr, &alphar, &deltar);
-          }
+    } else {
+        // setup grid center
+        if (strcmp(opts->gcenter, "injection")==0) {
+            if (inj == NULL) {
+                printf("[ERROR] gcenter = injection but no injection given\n");
+                exit(EXIT_FAILURE);
+            }
+            // frequency at the start of the segment (spindown from t_ref, as in add_injection)
+            fr = inj->f + inj->fdot*(ifo[0].start_time - inj->t_ref);
+            sr = inj->fdot;
+            alphar = inj->ra;
+            deltar = inj->dec;
+            printf("Setting grid center at injection id=%d\n", inj->id);
+            if (fr < sett->fpo || fr > sett->fpo + sett->B) {
+                printf("[ERROR] injection id=%d out of band f=%g, grid center outside the band\n", inj->id, fr);
+                exit(EXIT_FAILURE);
+            }
+        } else {
+            printf("Reading grid center\n");
+            if (sscanf(opts->gcenter, "%f %f %f %f", &fr, &sr, &alphar, &deltar) != 4) {
+                printf("[ERROR] gcenter = %s: must be 'f fdot ra dec' or 'injection'\n", opts->gcenter);
+                exit(EXIT_FAILURE);
+            }
+        }
 
-          // setup grid sizes
-          if (opts->gsizes) {
-               sscanf(opts->gsizes, "%d %f %f %f", &fr_gsize, &sr_gsize, &mr_gsize, &nr_gsize);
-          } else {
-               printf("[ERROR] missing gsizes!\n");
-               exit(EXIT_FAILURE);
-          }
+        // setup grid sizes
+        if (opts->gsizes) {
+            sscanf(opts->gsizes, "%d %f %f %f", &fr_gsize, &sr_gsize, &mr_gsize, &nr_gsize);
+        } else {
+            printf("[ERROR] missing gsizes!\n");
+            exit(EXIT_FAILURE);
+        }
 
-          // setup grid steps
-          if (opts->gsteps) {
-               sscanf(opts->gsteps, "%d %f %f %f", &fr_step, &sr_step, &mr_step, &nr_step);
-          } else {
-               printf("[ERROR] missing gsteps!\n");
-               exit(EXIT_FAILURE);
-          }
+        // setup grid steps
+        if (opts->gsteps) {
+            sscanf(opts->gsteps, "%d %f %f %f", &fr_step, &sr_step, &mr_step, &nr_step);
+        } else {
+            printf("[ERROR] missing gsteps!\n");
+            exit(EXIT_FAILURE);
+        }
 
-          fr_step = 1; // fr_step is always 1 (just FFT bin numbers)
+        fr_step = 1; // fr_step is always 1 (just FFT bin numbers)
 
-          // convert fr, sr, alphar, deltar to fractional code units
+        // convert fr, sr, alphar, deltar to fractional code units
 
-          // first convert from physical to dimensionless units
-          //sgnlol[0] = (fr - sett->fpo)/sett->B * M_PI;
-          sgnlol[0] = 0.;
-          sgnlol[1] = M_PI * sr * sett->dt * sett->dt;
+        // first convert from physical to dimensionless units
+        //sgnlol[0] = (fr - sett->fpo)/sett->B * M_PI;
+        sgnlol[0] = 0.;
+        sgnlol[1] = M_PI * sr * sett->dt * sett->dt;
 
-          double cof = sett->oms; //+ sgnlol[0];
-          double be[2];
-          s_range->pmr[0] = ast2lin((double)alphar, (double)deltar, C_EPSMA, be);
-          s_range->pmr[1] = s_range->pmr[0];
-          sgnlol[2] = be[0]*cof;
-          sgnlol[3] = be[1]*cof;
+        double cof = sett->oms; //+ sgnlol[0];
+        double be[2];
+        s_range->pmr[0] = ast2lin((double)alphar, (double)deltar, C_EPSMA, be);
+        s_range->pmr[1] = s_range->pmr[0];
+        sgnlol[2] = be[0]*cof;
+        sgnlol[3] = be[1]*cof;
 
-          // dimensionless to code units conversion
-          float *sgnl_code = (float *) calloc(4, sizeof(float));
-          dimless_to_code(sett->M, sgnlol, sgnl_code);
+        // dimensionless to code units conversion
+        float *sgnl_code = (float *) calloc(4, sizeof(float));
+        dimless_to_code(sett->M, sgnlol, sgnl_code);
 
-          // reverse conversions from jobcore()
-          FLOAT_TYPE sgnl0;
-          double het1, het0;
-          het0 = fmod(sgnl_code[2]*sett->M[8] + sgnl_code[3]*sett->M[12], sett->M[0]);
-          het1 = fmod(sgnl_code[1]*sett->M[4], sett->M[0]);
-          if(het1<0) het1 += sett->M[0];
-          sgnl0 = het0 + het1;
+        // reverse conversions from jobcore()
+        FLOAT_TYPE sgnl0;
+        double het1, het0;
+        het0 = fmod(sgnl_code[2]*sett->M[8] + sgnl_code[3]*sett->M[12], sett->M[0]);
+        het1 = fmod(sgnl_code[1]*sett->M[4], sett->M[0]);
+        if(het1<0) het1 += sett->M[0];
+        sgnl0 = het0 + het1;
 
-          sgnl_code[0] = (fr - sett->fpo)/sett->B * sett->nfftf/2 - sgnl0*sett->nfftf/(2*M_PI);
-          //printf("di(sgnl0)=%g\n", sgnl0*sett->nfftf/(2*M_PI));
+        sgnl_code[0] = (fr - sett->fpo)/sett->B * sett->nfftf/2 - sgnl0*sett->nfftf/(2*M_PI);
+        //printf("di(sgnl0)=%g\n", sgnl0*sett->nfftf/(2*M_PI));
 
-          // Set the steps
-          s_range->mstep = mr_step;
-          s_range->nstep = nr_step;
-          s_range->sstep = sr_step;
+        // Set the steps
+        s_range->mstep = mr_step;
+        s_range->nstep = nr_step;
+        s_range->sstep = sr_step;
 
-          // round gsizes to integer multiples of steps
-          fr_gsize = round(fr_gsize);
-          sr_gsize = round(sr_gsize/sr_step)*sr_step;
-          nr_gsize = round(nr_gsize/nr_step)*nr_step;
-          mr_gsize = round(mr_gsize/mr_step)*mr_step;
+        // round gsizes to integer multiples of steps
+        fr_gsize = round(fr_gsize);
+        sr_gsize = round(sr_gsize/sr_step)*sr_step;
+        nr_gsize = round(nr_gsize/nr_step)*nr_step;
+        mr_gsize = round(mr_gsize/mr_step)*mr_step;
 
-          if ( strcmp(opts->gtype, "allsky_range") == 0) {
+        if ( strcmp(opts->gtype, "allsky_range") == 0) {
 
-               // nearest "integer" grid point to alphar, deltar, sr, fr.
-               fmid = round(sgnl_code[0]);
-               smid = round(sgnl_code[1]);
-               nmid = round(sgnl_code[2]);
-               mmid = round(sgnl_code[3]);
+            // nearest "integer" grid point to alphar, deltar, sr, fr.
+            fmid = round(sgnl_code[0]);
+            smid = round(sgnl_code[1]);
+            nmid = round(sgnl_code[2]);
+            mmid = round(sgnl_code[3]);
 
-          } else if (strcmp(opts->gtype, "directed_range") == 0) {
+        } else if (strcmp(opts->gtype, "directed_range") == 0) {
 
-               // exact position: alphar, deltar, sr, fr.
-               fmid = sgnl_code[0];
-               smid = sgnl_code[1];
-               nmid = sgnl_code[2];
-               mmid = sgnl_code[3];
+            // exact position: alphar, deltar, sr, fr.
+            fmid = sgnl_code[0];
+            smid = sgnl_code[1];
+            nmid = sgnl_code[2];
+            mmid = sgnl_code[3];
 
-          } else {
-               printf("Unknown grid type %s \n", opts->gtype);
-               exit(EXIT_FAILURE);
-          }
+        } else {
+            printf("Unknown grid type %s \n", opts->gtype);
+            exit(EXIT_FAILURE);
+        }
 
-          s_range->fr[0] = fmid - fr_gsize;
-          s_range->fr[1] = fmid + fr_gsize;
-          s_range->spndr[0] = smid - sr_gsize;
-          s_range->spndr[1] = smid + sr_gsize;
-          s_range->nr[0] = nmid - nr_gsize;
-          s_range->nr[1] = nmid + nr_gsize;
-          s_range->mr[0] = mmid - mr_gsize;
-          s_range->mr[1] = mmid + mr_gsize;
+        s_range->fr[0] = fmid - fr_gsize;
+        s_range->fr[1] = fmid + fr_gsize;
+        s_range->spndr[0] = smid - sr_gsize;
+        s_range->spndr[1] = smid + sr_gsize;
+        s_range->nr[0] = nmid - nr_gsize;
+        s_range->nr[1] = nmid + nr_gsize;
+        s_range->mr[0] = mmid - mr_gsize;
+        s_range->mr[1] = mmid + mr_gsize;
 
-          free(sgnl_code);
+        free(sgnl_code);
 
-          // TODO: check for out of scale ranges
+        // TODO: check for out of scale ranges
 
-          printf("[set_search_range] gtype = %s\n", opts->gtype);
-          printf("[set_search_range] gcenter: f=%g [Hz]  fdot=%g [Hz/s]  ra=%g [rad]  de=%g [rad]\n", fr, sr, alphar, deltar);
-          printf("[set_search_range] hemisphere = %d\n", s_range->pmr[0]);
-          printf("[set_search_range] Actual, computed grid ranges:\n");
-          printf("-----------------------------------------------------------------------\n");
-          printf("   |            min           center              max             step \n");
-          printf("-----------------------------------------------------------------------\n");
-          printf("mm |   %12g     %12g     %12g     %12g\n", s_range->mr[0], mmid, s_range->mr[1], s_range->mstep);
-          printf("nn |   %12g     %12g     %12g     %12g\n", s_range->nr[0], nmid, s_range->nr[1], s_range->nstep);
-          printf("s  |   %12g     %12g     %12g     %12g\n", s_range->spndr[0], smid, s_range->spndr[1], s_range->sstep);
-          printf("f  |   %12d     %12d     %12d     %12d\n", s_range->fr[0], fmid, s_range->fr[1], 1);
-          printf("-----------------------------------------------------------------------\n\n");
+        printf("[set_search_range] gtype = %s\n", opts->gtype);
+        printf("[set_search_range] gcenter: f=%g [Hz]  fdot=%g [Hz/s]  ra=%g [rad]  de=%g [rad]\n", fr, sr, alphar, deltar);
+        printf("[set_search_range] hemisphere = %d\n", s_range->pmr[0]);
+        printf("[set_search_range] Actual, computed grid ranges:\n");
+        printf("-----------------------------------------------------------------------\n");
+        printf("   |            min           center              max             step \n");
+        printf("-----------------------------------------------------------------------\n");
+        printf("mm |   %12g     %12g     %12g     %12g\n", s_range->mr[0], mmid, s_range->mr[1], s_range->mstep);
+        printf("nn |   %12g     %12g     %12g     %12g\n", s_range->nr[0], nmid, s_range->nr[1], s_range->nstep);
+        printf("s  |   %12g     %12g     %12g     %12g\n", s_range->spndr[0], smid, s_range->spndr[1], s_range->sstep);
+        printf("f  |   %12d     %12d     %12d     %12d\n", s_range->fr[0], fmid, s_range->fr[1], 1);
+        printf("-----------------------------------------------------------------------\n\n");
 
-     }
-
-     //exit(EXIT_SUCCESS);
-
+    }
 } // end of set_search_range
 
 

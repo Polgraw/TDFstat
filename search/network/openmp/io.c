@@ -17,9 +17,10 @@ int hdfout_attr_init (char *outname, Command_line_opts *opts, Search_settings *s
      Injection_params *inj, int ninj)
 {
      // Create the output file (overwrite if it exists) and write file-level attributes:
-     // format_version, git_commit, opts, sett, ifo and (if injections are used) inj
-     // inj is the array of all ninj injections (also in inj_mode=single)
-     // Datasets (and their attributes) are created by hdfout_dset_init()
+     // format_version, git_commit, opts, sett, ifo, and (if injections are used) the dataset inj
+     // with all ninj injections (also in inj_mode=serial; a dataset, because an attribute is
+     // limited to 64 kB, i.e. ~800 injections)
+     // Trigger datasets (and their attributes) are created by hdfout_dset_init()
 
      hid_t     file;
      hid_t     attr;
@@ -145,18 +146,25 @@ int hdfout_attr_init (char *outname, Command_line_opts *opts, Search_settings *s
      hstat = H5Awrite(attr, ifo_tid, &ifo);
      H5Aclose(attr);
 
-     // all injections (only if injections are used)
-     if (inj != NULL && ninj > 0 && opts->inj_mode && opts->inj_mode[0]) {
+     // all injections (only if injections are used): dataset inj (no size limit, unlike attributes)
+     if (inj != NULL && ninj > 0 && opts->inj_mode) {
           hid_t inj_space_id = H5Screate_simple(1, (hsize_t[]){ninj}, NULL);
-          attr = H5Acreate2(file, "inj", inj_tid, inj_space_id, H5P_DEFAULT, H5P_DEFAULT);
-          hstat = H5Awrite(attr, inj_tid, inj);
-          H5Aclose(attr);
+          hid_t inj_dset = H5Dcreate2(file, "inj", inj_tid, inj_space_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+          hstat = H5Dwrite(inj_dset, inj_tid, H5S_ALL, H5S_ALL, H5P_DEFAULT, inj);
+          H5Dclose(inj_dset);
           H5Sclose(inj_space_id);
      }
 
      // Release resources
      H5Sclose(ifo_space_id);
      H5Sclose(scalar_space_id);
+
+     H5Tclose(vstr_type_id);
+     H5Tclose(cmd_opts_tid);
+     H5Tclose(sett_tid);
+     H5Tclose(ifo_tid);
+     H5Tclose(inj_tid);
+
      H5Fclose(file);
 
      return(EXIT_SUCCESS);
@@ -236,11 +244,19 @@ int hdfout_dset_init (char *outname, const char *dset_name, Search_range *s_rang
 
      // Release resources
      H5Sclose(scalar_space_id);
-     H5Pclose(t_prop);
-     H5Dclose(t_dataset);
      H5Sclose(t_space);
-     H5Fclose(file);
+
+     H5Pclose(t_prop);
+
+     H5Dclose(t_dataset);
+
      H5Tclose(ffstat_type);
+     H5Tclose(t_tid);
+     H5Tclose(t1d_int);
+     H5Tclose(t1d_float);
+     H5Tclose(range_tid);
+
+     H5Fclose(file);
 
      return(EXIT_SUCCESS);
 }
@@ -306,8 +322,12 @@ int hdfout_extend_dset(char *outname, const char *dset_name, Trigger *sgnlv, int
      // Release resources
      H5Sclose(memspace);
      H5Sclose(filespace);
-     H5Tclose(ffstat_type);
+
      H5Dclose(t_dataset);
+
+     H5Tclose(ffstat_type);
+     H5Tclose(t_tid);
+
      H5Fclose(file);
 
      return(EXIT_SUCCESS);
