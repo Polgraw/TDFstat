@@ -83,21 +83,21 @@ make extract_band_hdf_td
 ### Running
 
 `extract_band_hdf_td` reads following input parameters from stdin:
-```
+```text
 string[170] out_file: output file name
 string[170]  in_file: input file name (list of all SFDB files)
 float            fpo: reference frequency (starting frequency of the band)
 float              B: bandwidth
 ```
 e.g. create file `0072_H1.in`
-```
+```text
 sfft_0072_H1.h5
 ../../sfdb_files_H1.list
 26.2
 0.25
 ```
 and pass it as input:
-```
+```bash
 ./extract_band_hdf_td < 0072_H1.in
 ```
 
@@ -129,7 +129,7 @@ section marked "EDIT HERE":
 
 To generate HDF file for detector `<det_name>` and for bands between
 `<start_band>` and `<end_band>` as follows run:
-```
+```bash
 ./eb2hdf.sh <det_name> <start_band> [<end_band>]
 ```
 Currently det_name can be H1, L1 or V1. If `<end_band>` is omitted then only
@@ -240,7 +240,7 @@ Prerequisities: C compiler, HDF5 library, lalsuite (if USE_LAL=yes is set in the
 Makefile - this is required to generate ephemeris)
 
 lalsuite can be installed from conda-forge repository using [miniforge installer](https://conda-forge.org/download/):
-```
+```bash
 mamba create -n lal lalsuite
 mamba activate lal
 ```
@@ -292,7 +292,7 @@ To generate time segments run:
 ./genseg-hdf <config_file> [bbbb]
 ```
 The last parameter, band number written as 4 character, zero padded string `bbbb`, is optional. It is introduced to avoid creation of tousands of config files (e.g. all-sky case) which differ only by the band number. In such case, one can use single config file but two parameters, `infile` and `plsr` have to contain string `bbbb` e.g.:
-```
+```text
 infile = sts_B0.25_ov0.1/H1/sts_bbbb_H1.h5
 plsr = bbbb
 ```
