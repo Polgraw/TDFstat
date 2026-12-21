@@ -12,6 +12,7 @@ PREC = FLOAT
 
 #FFTW_DIR = $(CONDA_PREFIX)
 FFTW_DIR = /opt/fftw/3.3.10-gcc11-mvapich2/
+HDF5_DIR = /opt/hdf/hdf-1.14.5/
 
 #-------------------- EDIT BELOW WITH CAUTION --------------
 
@@ -45,23 +46,21 @@ TARGET = gwsearch-${ARCH}-$(shell echo $(PERF) | tr A-Z a-z)
 VER := "\"$(shell git rev-parse HEAD)\""
 
 CC = gcc -std=gnu17 -static-libgcc -fopenmp #-flto
-#-flto ?? speeds up a little for AVX512 but slows down for AVX2
 
 # TIMERS=1 measure total time, TIMERS=3 measure spindown loop time
 # PREFIX is the default output directory
 CFLAGS = -DPREFIX="./candidates" -DCODEVER=$(VER) -DTIMERS=3 -D$(SINCOS) -UUSE_LOCKING  -DCOMP_${PREC} -DSCI_RUN=${SCI_RUN} ${VCFLAGS} #-DVERBOSE
-CFLAGS += -I$(FFTW_DIR)/include -I$(INIPARSER_DIR)/src
+CFLAGS += -I$(FFTW_DIR)/include -I$(HDF5_DIR)/include -I$(INIPARSER_DIR)/src
 CFLAGS += -g -Wall -Wno-unused \
 	  -O3 -ffast-math  -funsafe-loop-optimizations -funroll-loops \
 	  -march=$(ARCH) -mtune=$(ARCH)
 
 
-LDFLAGS = -L$(FFTW_DIR)/lib ${VLDFLAGS} -L$(INIPARSER_DIR)
+LDFLAGS = -L$(FFTW_DIR)/lib -L $(HDF5_DIR)/lib ${VLDFLAGS} -L$(INIPARSER_DIR)
 LDLIBS = -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 \
 	 -static -lfftw3 -lfftw3_omp $(FFTW_FLOAT_LIBS) ${VLIBS} \
 	 -lgsl -lgslcblas -liniparser \
-	 -Wl,-Bdynamic -lc -lm -lrt -lhdf5 -lhdf5_hl
-
+	 -Wl,-Bdynamic,-rpath=$(HDF5_DIR)/lib -lc -lm -lrt -lhdf5 -lhdf5_hl
 
 
 all: veclib $(TARGET)

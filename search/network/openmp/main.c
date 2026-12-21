@@ -9,11 +9,13 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-//#include <getopt.h>
 #include <gsl/gsl_linalg.h>
 #include <time.h>
 #include <dirent.h>
 #include <signal.h>
+
+#include <malloc.h>
+#include <hdf5.h>
 
 #include "auxi.h"
 #include "struct.h"
@@ -112,17 +114,17 @@ int main (int argc, char* argv[])
     // gcenter = injection: grid centered at the injection (only with inj_mode = serial, checked in read_ini_file)
     int gc_inj = strcmp(opts.gtype, "allsky") != 0 && opts.gcenter && !strcmp(opts.gcenter, "injection");
 
-     // establish search range (s_range); gcenter = injection: centered at the first injection
-     set_search_range(&sett, &opts, &s_range, gc_inj ? &inj[0] : NULL);
+    // establish search range (s_range); gcenter = injection: centered at the first injection
+    set_search_range(&sett, &opts, &s_range, gc_inj ? &inj[0] : NULL);
 
-     // FFT plans
-     FFTW_plans fftw_plans;
-     FFTW_arrays fftw_arr;
-     plan_fftw(&sett, &opts, &fftw_plans, &fftw_arr, &aux_arr);
+    // FFT plans
+    FFTW_plans fftw_plans;
+    FFTW_arrays fftw_arr;
+    plan_fftw(&sett, &opts, &fftw_plans, &fftw_arr, &aux_arr);
 
-     // Checkpointing
-     int Fnum=0;	// candidate signal number
-     read_checkpoints(&opts, &s_range, &Fnum);
+    // Checkpointing
+    int Fnum=0;	// candidate signal number
+    read_checkpoints(&opts, &s_range, &Fnum);
 
     // main search job
     if (opts.inj_mode && !strcmp(opts.inj_mode, "serial")) {
@@ -139,9 +141,16 @@ int main (int argc, char* argv[])
             // add injections (if serial mode)
             add_injection(&sett, &opts, &aux_arr, inj, ninj, inj_idx);
             search(&sett, &opts, &s_range, &fftw_plans, &fftw_arr, &aux_arr, &Fnum, inj, ninj, inj_idx);
+
+            H5garbage_collect();
+            malloc_trim(0);
+            struct mallinfo2 mi = mallinfo2();
+            printf("[meminfo] heap=%zu MB in-use=%zu MB mmap=%zu MB\n",
+                mi.arena>>20, mi.uordblks>>20, mi.hblkhd>>20);
+
             // separator in the logs between injections
             printf("\n==================== injection %d of %d (id %d) done ====================\n\n",
-                   inj_idx + 1, ninj, inj[inj_idx].id);
+                inj_idx + 1, ninj, inj[inj_idx].id);
         }
     } else {
         // no injections or multi mode (just one search)
@@ -159,5 +168,5 @@ int main (int argc, char* argv[])
 // signal handler to save state and exit before end
 static void sig_handler(int signo)
 {
-     if (signo == SIGTERM || signo == SIGUSR1) save_state = 1;
+    if (signo == SIGTERM || signo == SIGUSR1) save_state = 1;
 }

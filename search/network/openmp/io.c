@@ -164,6 +164,9 @@ int hdfout_attr_init (char *outname, Command_line_opts *opts, Search_settings *s
      H5Tclose(sett_tid);
      H5Tclose(ifo_tid);
      H5Tclose(inj_tid);
+     H5Tclose(M_t);
+     H5Tclose(name_type_id);
+     H5Tclose(xdat_type_id);
 
      H5Fclose(file);
 
@@ -222,7 +225,7 @@ int hdfout_dset_init (char *outname, const char *dset_name, Search_range *s_rang
      file = H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
 
      // initialize the triggers dataset
-     hsize_t chunk_dims[1] = {3};
+     hsize_t chunk_dims[1] = {256};
      t_prop = H5Pcreate(H5P_DATASET_CREATE);
      hstat = H5Pset_chunk(t_prop, TRIG_RANK, chunk_dims);
 
