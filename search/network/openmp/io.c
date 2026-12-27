@@ -266,18 +266,40 @@ int hdfout_dset_init (char *outname, const char *dset_name, Search_range *s_rang
 
 
 
+// Output file kept open by hdfout_extend_dset() between calls; closed there after
+// reopen_sec, and by hdfout_finalize(), which must be called before switching to
+// another file. Not thread-safe: call these functions from serial code only.
+static hid_t  cached_file = -1;
+static time_t cached_time = 0;      // when it was opened
+
+
+
 int hdfout_extend_dset(char *outname, const char *dset_name, Trigger *sgnlv, int sgnlv_size)
 {
 
      // Extend the triggers dataset by sgnlv_size entries from sgnlv bffer
      // Assume the file is already created and contains dataset dset_name
-     // The function closes all HDF5 objects it opens
+     // The file stays open (see cached_file) and is flushed after every write;
+     // all other HDF5 objects opened here are closed before return
+
+     const double reopen_sec = 300.;
 
      int        i, j;
      hid_t      file, t_dataset, t_space, t_prop, filespace, memspace, space_scalar;
      hsize_t    t_dim[TRIG_RANK] = {0};
      hsize_t    t_maxdim[TRIG_RANK] = {H5S_UNLIMITED};
      herr_t     hstat;
+
+     // Open the file if it is not open
+     if (cached_file < 0) {
+          cached_file = H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
+          if (cached_file < 0) {
+               fprintf(stderr, "[ERROR] hdfout_extend_dset(): cannot open file %s\n", outname);
+               return(EXIT_FAILURE);
+          }
+          cached_time = time(NULL);
+     }
+     file = cached_file;
 
      // ------------------------------------------------------------------------
      // Define data types
@@ -294,9 +316,6 @@ int hdfout_extend_dset(char *outname, const char *dset_name, Trigger *sgnlv, int
      H5Tinsert(t_tid, "ffstat", HOFFSET(Trigger, ffstat), ffstat_type);
 
      // ------------------------------------------------------------------------
-
-     //Open the file.
-     file = H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
 
      // Open the dataset.
      t_dataset = H5Dopen2(file, dset_name, H5P_DEFAULT);
@@ -331,7 +350,14 @@ int hdfout_extend_dset(char *outname, const char *dset_name, Trigger *sgnlv, int
      H5Tclose(ffstat_type);
      H5Tclose(t_tid);
 
-     H5Fclose(file);
+     if (difftime(time(NULL), cached_time) >= reopen_sec) {
+          // open long enough: close the file (this also flushes it to disk)
+          H5Fclose(cached_file);
+          cached_file = -1;
+     } else {
+          // keep the file open, but write everything to disk
+          H5Fflush(file, H5F_SCOPE_GLOBAL);
+     }
 
      return(EXIT_SUCCESS);
 }
@@ -341,11 +367,12 @@ int hdfout_extend_dset(char *outname, const char *dset_name, Trigger *sgnlv, int
 int hdfout_finalize(char *outname, const char *dset_name, int totsgnl, double time_elapsed, int nthreads)
 {
      // Write the final run statistics as attributes of the dataset dset_name
+     // and close the file
      hid_t file;
      herr_t hstat;
 
-     //Open the file.
-     file = H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
+     // Use the file left open by hdfout_extend_dset(), or open it
+     file = (cached_file >= 0) ? cached_file : H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
 
      char datetime_str[80];
      time_t now = time(NULL);
@@ -358,6 +385,7 @@ int hdfout_finalize(char *outname, const char *dset_name, int totsgnl, double ti
      hstat = H5LTset_attribute_int(file, dset_name, "num_threads", &nthreads, 1);
 
      H5Fclose(file);
+     cached_file = -1;
 
      return(EXIT_SUCCESS);
 }
