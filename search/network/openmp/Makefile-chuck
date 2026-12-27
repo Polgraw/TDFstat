@@ -1,0 +1,219 @@
+# Makefile-chuck: builds the F-statistic search (gwsearch-*) and the helper
+# tools sigen and vlinegen.
+#
+#   module add gsl                            # needed on the cluster before building
+#   make -f Makefile-chuck -j8                # search + sigen + vlinegen
+#   make -f Makefile-chuck search             # search only
+#   make -f Makefile-chuck ARCH=haswell SIMD=AVX2 PREC=FLOAT
+#   make -f Makefile-chuck help
+#
+# Settings below can be overridden on the make command line. They are plain
+# assignments (not ?=), so a stray environment variable such as ARCH is ignored.
+
+MK := $(lastword $(MAKEFILE_LIST))
+
+#-------------------- user settings ------------------------------
+
+# ARCH: arch to compile for; min. required for SLEEF is haswell (AVX2+FMA)
+ARCH = cascadelake
+
+# SIMD = [AVX2, AVX512, NONE]: explicit optimizations with SIMD instructions.
+# SIMD=NONE implies usage of sincos function, otherwise the SLEEF library is used.
+# It does not affect SIMD optimizations by the compiler and FFTW3 dispatchers.
+SIMD = AVX2
+
+# PREC = [FLOAT, DOUBLE]: precision used in the spindown loop and for output
+PREC = FLOAT
+
+# TIMERS=1 measure total time, TIMERS=3 measure spindown loop time
+TIMERS = 3
+
+# extra compiler options (e.g. EXTRA_CFLAGS=-fsanitize=address, EXTRA_CPPFLAGS=-DVERBOSE)
+OPT = -O3
+EXTRA_CFLAGS =
+EXTRA_CPPFLAGS =
+
+# V=1 prints full compiler/linker command lines
+V = 0
+
+# library locations
+FFTW_DIR = /opt/fftw/3.3.10-gcc11-mvapich2
+HDF5_DIR = /opt/hdf/hdf-1.14.5
+SLEEF_DIR = lib/sleef-3.6
+INIPARSER_DIR = ../../../utils/iniparser
+# GSL: leave empty if it is provided by the environment (module add gsl)
+GSL_DIR =
+
+# the search is linked statically (except libc and HDF5); leave empty to use
+# the default dynamic linker
+DYNLINKER = /lib64/ld-linux-x86-64.so.2
+
+#-------------------- EDIT BELOW WITH CAUTION --------------------
+
+CC = gcc
+
+ifeq ($(filter $(SIMD),NONE AVX2 AVX512),)
+$(error SIMD must be one of NONE, AVX2, AVX512 (got '$(SIMD)'))
+endif
+ifeq ($(filter $(PREC),FLOAT DOUBLE),)
+$(error PREC must be FLOAT or DOUBLE (got '$(PREC)'))
+endif
+
+ifeq ($(SIMD),NONE)
+	PERF = sincos-$(PREC)
+	SINCOS = GNUSINCOS
+	SIMD_CPPFLAGS =
+	SIMD_LDFLAGS =
+	SIMD_LIBS =
+else
+	PERF = $(SIMD)-$(PREC)
+	SINCOS = SLEEF
+	SIMD_CPPFLAGS = -DUSE_$(SIMD) -I$(SLEEF_DIR)/include
+	SIMD_LDFLAGS = -L$(SLEEF_DIR)/lib64
+	SIMD_LIBS = -lsleef
+endif
+
+ifeq ($(PREC),FLOAT)
+	FFTW_FLOAT_LIBS = -lfftw3f -lfftw3f_omp
+else
+	FFTW_FLOAT_LIBS =
+endif
+
+ifneq ($(strip $(GSL_DIR)),)
+	GSL_CPPFLAGS = -I$(GSL_DIR)/include
+	GSL_LDFLAGS = -L$(GSL_DIR)/lib
+endif
+
+PERF_LC := $(shell echo $(PERF) | tr A-Z a-z)
+
+# git version embedded in the output files (full hash, "-dirty" if there are
+# uncommitted changes in tracked files)
+GIT_VER := $(shell git describe --always --dirty --abbrev=40 2>/dev/null)
+ifeq ($(GIT_VER),)
+	GIT_VER := unknown
+endif
+
+# binaries
+SEARCH_BIN = gwsearch-$(ARCH)-$(PERF_LC)
+TOOLS = sigen vlinegen
+
+# object files are kept per configuration, so that different ARCH/SIMD/PREC
+# builds never mix
+OBJDIR = build/$(ARCH)-$(PERF_LC)
+
+# sources
+#  search:    everything except the standalone tools
+#  sigen:     reads a search .ini file ([search], [injections], [sigen] sections) and
+#             writes injection files for read_injection(); fpo() and get_fdot_range()
+#             come from common.c, so the band and spindown range are as in the search
+#  vlinegen:  reads a search .ini file and writes vlines.dat (veto lines in the band);
+#             the veto line code lives in common.c and is shared with the search
+SEARCH_SRC = main.c jobcore.c auxi.c settings.c init.c timer.c spinmod.c io.c common.c
+SIGEN_SRC = sigen.c auxi.c common.c
+VLINEGEN_SRC = vlinegen.c auxi.c init.c settings.c common.c
+
+ALL_SRC = $(sort $(SEARCH_SRC) $(SIGEN_SRC) $(VLINEGEN_SRC))
+SEARCH_OBJ = $(addprefix $(OBJDIR)/,$(SEARCH_SRC:.c=.o))
+SIGEN_OBJ = $(addprefix $(OBJDIR)/,$(SIGEN_SRC:.c=.o))
+VLINEGEN_OBJ = $(addprefix $(OBJDIR)/,$(VLINEGEN_SRC:.c=.o))
+ALL_OBJ = $(addprefix $(OBJDIR)/,$(ALL_SRC:.c=.o))
+
+# compiler flags
+CPPFLAGS = -DTIMERS=$(TIMERS) -D$(SINCOS) -DCOMP_$(PREC) $(SIMD_CPPFLAGS) \
+	   -I$(FFTW_DIR)/include -I$(HDF5_DIR)/include -I$(INIPARSER_DIR)/src \
+	   $(GSL_CPPFLAGS) $(EXTRA_CPPFLAGS)
+CFLAGS = -std=gnu17 -fopenmp -g -Wall -Wno-unused \
+	 $(OPT) -ffast-math -funsafe-loop-optimizations -funroll-loops \
+	 -march=$(ARCH) -mtune=$(ARCH) $(EXTRA_CFLAGS)
+
+# linker flags (all three programs are linked the same way)
+LDFLAGS = -fopenmp -static-libgcc \
+	  -L$(FFTW_DIR)/lib -L$(HDF5_DIR)/lib $(SIMD_LDFLAGS) -L$(INIPARSER_DIR) $(GSL_LDFLAGS)
+LDLIBS = $(if $(DYNLINKER),-Wl$(comma)--dynamic-linker=$(DYNLINKER)) \
+	 -static -lfftw3 -lfftw3_omp $(FFTW_FLOAT_LIBS) $(SIMD_LIBS) \
+	 -lgsl -lgslcblas -liniparser \
+	 -Wl,-Bdynamic,-rpath=$(HDF5_DIR)/lib -lc -lm -lrt -lhdf5 -lhdf5_hl
+comma := ,
+
+ifeq ($(V),1)
+	Q =
+else
+	Q = @
+endif
+
+#-------------------- targets ------------------------------------
+
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+# note: the binaries are real files and are deliberately not .PHONY, so that they
+# are relinked only when an object file changes
+.PHONY: all search tools clean distclean uninstall help check-deps FORCE
+
+all: search tools
+
+search: $(SEARCH_BIN)
+
+tools: $(TOOLS)
+
+$(SEARCH_BIN): $(SEARCH_OBJ) $(MK)
+	@echo "  LD  $@"
+	$(Q)$(CC) $(LDFLAGS) -o $@ $(SEARCH_OBJ) $(LDLIBS)
+
+sigen: $(SIGEN_OBJ) $(MK)
+	@echo "  LD  $@"
+	$(Q)$(CC) $(LDFLAGS) -o $@ $(SIGEN_OBJ) $(LDLIBS)
+
+vlinegen: $(VLINEGEN_OBJ) $(MK)
+	@echo "  LD  $@"
+	$(Q)$(CC) $(LDFLAGS) -o $@ $(VLINEGEN_OBJ) $(LDLIBS)
+
+# One object per source file; header dependencies are generated by the
+# compiler (-MMD -MP) and included below, so only affected files are rebuilt.
+$(OBJDIR)/%.o: %.c $(MK) $(OBJDIR)/flags.stamp | $(OBJDIR) check-deps
+	@echo "  CC  $<"
+	$(Q)$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+# only these two files use CODEVER
+$(OBJDIR)/main.o $(OBJDIR)/io.o: $(OBJDIR)/version.stamp
+$(OBJDIR)/main.o $(OBJDIR)/io.o: CPPFLAGS += -DCODEVER='"$(GIT_VER)"'
+
+# Stamp files change only when their content changes: all objects are rebuilt
+# when the compiler flags change (also when set on the command line), and
+# main.o/io.o when the git version changes.
+$(OBJDIR)/flags.stamp: FORCE | $(OBJDIR)
+	@echo '$(CC) $(CPPFLAGS) $(CFLAGS)' | cmp -s - $@ || echo '$(CC) $(CPPFLAGS) $(CFLAGS)' > $@
+
+$(OBJDIR)/version.stamp: FORCE | $(OBJDIR)
+	@echo '$(GIT_VER)' | cmp -s - $@ || echo '$(GIT_VER)' > $@
+
+FORCE:
+
+$(OBJDIR):
+	@mkdir -p $@
+
+check-deps:
+	@test -f $(FFTW_DIR)/include/fftw3.h || { echo "[ERROR] fftw3.h not found, check FFTW_DIR=$(FFTW_DIR)"; exit 1; }
+	@test -f $(HDF5_DIR)/include/hdf5.h || { echo "[ERROR] hdf5.h not found, check HDF5_DIR=$(HDF5_DIR)"; exit 1; }
+	@test -f $(INIPARSER_DIR)/src/iniparser.h || { echo "[ERROR] iniparser.h not found, check INIPARSER_DIR=$(INIPARSER_DIR)"; exit 1; }
+ifneq ($(SIMD),NONE)
+	@test -f $(SLEEF_DIR)/include/sleef.h || { echo "[ERROR] sleef.h not found, check SLEEF_DIR=$(SLEEF_DIR) (or use SIMD=NONE)"; exit 1; }
+endif
+
+# remove object files of all configurations
+clean:
+	rm -rf build
+
+# also remove the binaries of the current configuration
+distclean uninstall: clean
+	rm -f $(SEARCH_BIN) $(TOOLS)
+
+help:
+	@echo "Targets:  all (default) | search | tools | sigen | vlinegen | clean | distclean | help"
+	@echo "Options:  ARCH=$(ARCH) SIMD=$(SIMD) PREC=$(PREC) TIMERS=$(TIMERS) OPT='$(OPT)' V=$(V)"
+	@echo "          FFTW_DIR=$(FFTW_DIR)"
+	@echo "          HDF5_DIR=$(HDF5_DIR)"
+	@echo "          SLEEF_DIR=$(SLEEF_DIR)  INIPARSER_DIR=$(INIPARSER_DIR)  GSL_DIR=$(GSL_DIR)"
+	@echo "          EXTRA_CFLAGS='$(EXTRA_CFLAGS)' EXTRA_CPPFLAGS='$(EXTRA_CPPFLAGS)'"
+	@echo "Search binary: $(SEARCH_BIN)   objects: $(OBJDIR)/   version: $(GIT_VER)"
+
+-include $(ALL_OBJ:.o=.d)
