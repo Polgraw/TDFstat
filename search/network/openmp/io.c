@@ -13,6 +13,22 @@
 #define TRIG_RANK       1
 
 
+/* File access property list with HDF5 file locking disabled, used for every
+   create/open of the output file, so that other processes reading it (h5dump,
+   h5ls, ...) cannot block the search. Nothing then prevents two processes from
+   writing to the same file. The environment variable HDF5_USE_FILE_LOCKING,
+   if set, overrides this. */
+static hid_t nolock_fapl(void)
+{
+     static hid_t fapl = -1;
+     if (fapl < 0) {
+          fapl = H5Pcreate(H5P_FILE_ACCESS);
+          H5Pset_file_locking(fapl, 0, 1);   // don't use locks; ignore if unsupported
+     }
+     return fapl;
+}
+
+
 int hdfout_attr_init (char *outname, Command_line_opts *opts, Search_settings *sett,
      Injection_params *inj, int ninj)
 {
@@ -123,7 +139,7 @@ int hdfout_attr_init (char *outname, Command_line_opts *opts, Search_settings *s
      // ------------------------------------------------------------------------
 
      //Create the file.
-     file = H5Fcreate(outname, H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+     file = H5Fcreate(outname, H5F_ACC_TRUNC, H5P_DEFAULT, nolock_fapl());
 
      // Basic attributes
      int fv = FORMAT_VERSION;
@@ -222,7 +238,7 @@ int hdfout_dset_init (char *outname, const char *dset_name, Search_range *s_rang
      // ------------------------------------------------------------------------
 
      // Open the existing file.
-     file = H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
+     file = H5Fopen(outname, H5F_ACC_RDWR, nolock_fapl());
 
      // initialize the triggers dataset
      hsize_t chunk_dims[1] = {256};
@@ -292,7 +308,7 @@ int hdfout_extend_dset(char *outname, const char *dset_name, Trigger *sgnlv, int
 
      // Open the file if it is not open
      if (cached_file < 0) {
-          cached_file = H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
+          cached_file = H5Fopen(outname, H5F_ACC_RDWR, nolock_fapl());
           if (cached_file < 0) {
                fprintf(stderr, "[ERROR] hdfout_extend_dset(): cannot open file %s\n", outname);
                return(EXIT_FAILURE);
@@ -372,7 +388,7 @@ int hdfout_finalize(char *outname, const char *dset_name, int totsgnl, double ti
      herr_t hstat;
 
      // Use the file left open by hdfout_extend_dset(), or open it
-     file = (cached_file >= 0) ? cached_file : H5Fopen(outname, H5F_ACC_RDWR, H5P_DEFAULT);
+     file = (cached_file >= 0) ? cached_file : H5Fopen(outname, H5F_ACC_RDWR, nolock_fapl());
 
      char datetime_str[80];
      time_t now = time(NULL);
