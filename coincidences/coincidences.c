@@ -457,51 +457,53 @@ int main (int argc, char* argv[]) {
     }
 
     // ---- FAP calculation for the shift holding the global max, + HDF write ----
-    if ( copts.calc_fap && max_coi.w > 0) {
-        Fap_t FAP;
-        int nseg = copts.nseg;
-        int mincoin = copts.mincoin;
-        double maxcomb = 1.e9;
-        double Nc = round((1.-vf) * max_coi_n_ccell_total);
+    if (copts.calc_fap) {
+        if (max_coi.w > 0) {
+            Fap_t FAP;
+            int nseg = copts.nseg;
+            int mincoin = copts.mincoin;
+            double maxcomb = 1.e9;
+            double Nc = round((1.-vf) * max_coi_n_ccell_total);
 
-        printf("FAP calculation for shift=%s (global best coincidence)\n", max_coi.shift);
-        printf("   Nc=%le, nseg=%d, mincoin=%d, maxcomb=%le\n   (iseg Nku):",
-            Nc, nseg, mincoin, maxcomb);
-        for (i=0; i<nseg; i++)
-            printf("   %d %d", i+1, max_coi_Nku[i]);
-        printf("\n");
+            printf("FAP calculation for shift=%s (global best coincidence)\n", max_coi.shift);
+            printf("   Nc=%le, nseg=%d, mincoin=%d, maxcomb=%le\n   (iseg Nku):",
+                Nc, nseg, mincoin, maxcomb);
+            for (i=0; i<nseg; i++)
+                printf("   %d %d", i+1, max_coi_Nku[i]);
+            printf("\n");
 
-        FAP.fap.p = (double *)calloc(nseg+1, sizeof(double));
-        FAP.fap.len = nseg+1;
-        double *fapptr = (double *)FAP.fap.p;
+            FAP.fap.p = (double *)calloc(nseg+1, sizeof(double));
+            FAP.fap.len = nseg+1;
+            double *fapptr = (double *)FAP.fap.p;
 
-        FalseAlarmProb(mincoin, nseg, Nc, max_coi_Nku, maxcomb, fapptr);
+            FalseAlarmProb(mincoin, nseg, Nc, max_coi_Nku, maxcomb, fapptr);
 
-        FAP.crit_mul_0_01  = nseg;
-        FAP.crit_mul_0_001 = nseg;
-        printf("   FAP results:\n");
-        for (i=mincoin; i<nseg; i++) {
-            if (fapptr[i] > 0.01  && fapptr[i+1] <= 0.01)  FAP.crit_mul_0_01  = i+1;
-            if (fapptr[i] > 0.001 && fapptr[i+1] <= 0.001) FAP.crit_mul_0_001 = i+1;
-            printf("%d %le ", i, fapptr[i]);
+            FAP.crit_mul_0_01  = nseg;
+            FAP.crit_mul_0_001 = nseg;
+            printf("   FAP results:\n");
+            for (i=mincoin; i<nseg; i++) {
+                if (fapptr[i] > 0.01  && fapptr[i+1] <= 0.01)  FAP.crit_mul_0_01  = i+1;
+                if (fapptr[i] > 0.001 && fapptr[i+1] <= 0.001) FAP.crit_mul_0_001 = i+1;
+                printf("%d %le ", i, fapptr[i]);
+            }
+            printf("\n   crit_mul_0_01=%d   crit_mul_0_001=%d\n",
+                FAP.crit_mul_0_01, FAP.crit_mul_0_001);
+            fflush(stdout);
+
+            FAP.ncoinc_min = mincoin;
+            FAP.ncoinc_max = nseg;
+
+            // attach FAP to the winning shift's dataset + write "max_coi" dataset
+            // TODO: separate max_coi writing from FAP writing
+            if (copts.write_coin) {
+                add_maxcoi_hdf(coin_fname, &copts, &max_coi, &FAP);
+            }
+
+            free(FAP.fap.p);
+        } else {
+            printf("No coincidences found in any shift; skipping FAP calculation.\n");
         }
-        printf("\n   crit_mul_0_01=%d   crit_mul_0_001=%d\n",
-            FAP.crit_mul_0_01, FAP.crit_mul_0_001);
-        fflush(stdout);
-
-        FAP.ncoinc_min = mincoin;
-        FAP.ncoinc_max = nseg;
-
-        // attach FAP to the winning shift's dataset + write "max_coi" dataset
-        // TODO: separate max_coi writing from FAP writing
-        if (copts.write_coin) {
-            add_maxcoi_hdf(coin_fname, &copts, &max_coi, &FAP);
-        }
-
-        free(FAP.fap.p);
-    } else {
-        printf("No coincidences found in any shift; skipping FAP calculation.\n");
-    }
+    } // copts.calc_fap
 
     free(max_coi.cseg);
     free(max_coi.trig_mns);
