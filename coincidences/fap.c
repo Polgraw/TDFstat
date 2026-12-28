@@ -139,7 +139,8 @@ int FalseAlarmProb(
                 + gsl_sf_choose(4,4)*pf[i][4] )
             - pf[i][4];
 
-        fap[i] = 1. - pow(1. - fap[i], Nc);
+        //fap[i] = 1. - pow(1. - fap[i], Nc);
+        fap[i] = -expm1(Nc*log1p(-fap[i]));
 
     }
 
