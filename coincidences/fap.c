@@ -48,6 +48,25 @@ int FalseAlarmProb(
     eeavg = eemedian;
 #endif
 
+#if 1
+    // Calculate C[i] - probability of exactly i coincidences in any given cell
+    // (and l-th correction for shifts), recursion over segments
+    for (l=0; l<5; l++) {
+        C[0][l] = 1.;
+        for (i=1; i<=L; i++) C[i][l] = 0.;
+        for (k=0; k<L; k++) {
+            // descending order, so C[i-1] is still the old value
+            for (i=k+1; i>0; i--)
+                C[i][l] = C[i][l]*(1.-ee[k][l]) + C[i-1][l]*ee[k][l];
+            C[0][l] *= 1.-ee[k][l];
+        }
+    }
+    for (i=noc; i<=L; i++) {
+        printf("n=%3d  C = [ ", i);
+        for (l=0; l<5; l++) printf("%12.6e  ", C[i][l]);
+        printf("]\n");
+    }
+#else
     // Calculate C[i] - probability of i coincidences in any given call (and l-th correction for shifts)
     for(i=noc; i<=L; i++) {
 
@@ -106,7 +125,7 @@ int FalseAlarmProb(
         printf("]\n");
 
     } // i
-
+#endif
 
     // pf - probability of i or more coincidences in any given cell
     for(i=noc; i<=L; i++) {
